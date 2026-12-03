@@ -20,8 +20,9 @@ DEVECO_HOME ?= /Applications/DevEco-Studio.app
 HVIGORW := $(DEVECO_HOME)/Contents/tools/hvigor/bin/hvigorw
 HARMONY_ENV := JAVA_HOME=$(DEVECO_HOME)/Contents/jbr/Contents/Home DEVECO_SDK_HOME=$(DEVECO_HOME)/Contents/sdk
 HDC ?= $(DEVECO_HOME)/Contents/sdk/default/openharmony/toolchains/hdc
-HDC_DEVICE ?= $(shell $(HDC) list targets 2>/dev/null | head -1)
-HDC_T := $(if $(HDC_DEVICE),-t $(HDC_DEVICE),)
+HDC_DEVICE ?= $(shell $(HDC) list targets 2>/dev/null | awk 'NF == 1 && $$1 !~ /^\[.*\]$$/ { print $$1; exit }')
+HDC_TARGET := $(strip $(filter-out [Empty],$(HDC_DEVICE)))
+HDC_T := $(if $(HDC_TARGET),-t "$(HDC_TARGET)",)
 HAP := $(HARMONY)/entry/build/default/outputs/default/entry-default-signed.hap
 TEST_HAP := $(HARMONY)/entry/build/default/outputs/ohosTest/entry-ohosTest-signed.hap
 
@@ -95,11 +96,13 @@ test:
 test.harmony:
 	@test -x "$(HVIGORW)" || { echo "未找到 hvigorw：设置 DEVECO_HOME 指向 DevEco Studio 安装目录"; exit 1; }
 	cd $(HARMONY) && $(HARMONY_ENV) $(HVIGORW) assembleHap --mode module -p product=default -p buildMode=debug -p module=entry@ohosTest --no-daemon
-	@if [ -z "$(HDC_DEVICE)" ]; then echo "没有已连接鸿蒙设备，跳过单测运行"; exit 0; fi
-	$(HDC) $(HDC_T) install -r $(TEST_HAP)
-	@out=$$($(HDC) $(HDC_T) shell "aa test -b app.mirage.harmony -m entry_test -s unittest OpenHarmonyTestRunner -s timeout 60000" 2>&1); \
-		echo "$$out"; \
-		echo "$$out" | grep -q 'Failure: 0, Error: 0' || { echo "鸿蒙单测失败"; exit 1; }
+	@if [ -z "$(HDC_TARGET)" ]; then echo "没有已连接鸿蒙设备，跳过单测运行"; exit 0; fi; \
+		$(HDC) $(HDC_T) install -r $(TEST_HAP) || exit $$?; \
+		out=$$($(HDC) $(HDC_T) shell "aa test -b app.mirage.harmony -m entry_test -s unittest OpenHarmonyTestRunner -s timeout 60000" 2>&1); \
+		test_status=$$?; \
+		printf '%s\n' "$$out"; \
+		[ "$$test_status" -eq 0 ] || exit $$test_status; \
+		printf '%s\n' "$$out" | grep -q 'Failure: 0, Error: 0' || { echo "鸿蒙单测失败"; exit 1; }
 
 clean:
 	cd $(MAC) && swift package clean
@@ -119,8 +122,8 @@ install.apk: build.android
 	$(ADB) -s $$DEV install -r $(ANDROID)/app/build/outputs/apk/debug/app-debug.apk
 
 install.hap: build.harmony
-	@if [ -z "$(HDC_DEVICE)" ]; then echo "没有已连接鸿蒙设备，跳过 HAP 安装"; exit 0; fi
-	$(HDC) $(HDC_T) install -r $(HAP)
+	@if [ -z "$(HDC_TARGET)" ]; then echo "没有已连接鸿蒙设备，跳过 HAP 安装"; exit 0; fi; \
+		$(HDC) $(HDC_T) install -r $(HAP)
 
 connect.android:
 	@DEV="$(DEVICE)"; \
@@ -132,11 +135,11 @@ connect.android:
 	$(ADB) -s $$DEV reverse tcp:7777 tcp:7777 && echo "adb reverse 已设置 ($$DEV)"
 
 connect.harmony:
-	@if [ -z "$(HDC_DEVICE)" ]; then \
+	@if [ -z "$(HDC_TARGET)" ]; then \
 		echo "hdc 未发现设备（模拟器先启动，或确认已 USB 调试授权）"; \
 		exit 1; \
 	fi
-	$(HDC) $(HDC_T) rport tcp:$(PORT) tcp:$(PORT) && echo "hdc rport 已设置 ($(HDC_DEVICE):$(PORT))"
+	$(HDC) $(HDC_T) rport tcp:$(PORT) tcp:$(PORT) && echo "hdc rport 已设置 ($(HDC_TARGET):$(PORT))"
 
 run:
 	@if [ ! -d "$(APP)" ]; then $(MAKE) app; fi
