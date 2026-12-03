@@ -1,5 +1,7 @@
 # Mirage 鸿蒙客户端 H4（USB AOA）Implementation Plan
 
+> **历史实施计划**：保留当时步骤、机型范围与验收记录，不作为当前待执行任务。现行使用见 [仓库 README](../../../README.md)，设备操作见 [鸿蒙测试说明](../../../harmony/TESTING.md)，最新界面见 [原生 UI 记录](../../2026-12-02-native-ui-redesign.md)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 鸿蒙客户端支持 USB AOA 传输：识别 Mirage accessory → 请求授权 → 原生 fd 读写 → 复用现有协议栈出画面；AUTO 模式优先 USB，拔出后回到等待轮询。

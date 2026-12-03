@@ -1,5 +1,7 @@
 # Mirage v1.0.0
 
+> **版本快照**：本文对应 `v1.0.0` 标签，保留发布时的功能和已知限制。后续 USB 与原生 UI 改动见 [仓库 README](../README.md) 和 [UI 验收记录](2026-12-02-native-ui-redesign.md)，不将当前状态回写成该版本的历史承诺。
+
 Mirage 把 Android / HarmonyOS 平板或手机变成 Mac 的扩展屏或镜像屏。
 
 ## 客户端

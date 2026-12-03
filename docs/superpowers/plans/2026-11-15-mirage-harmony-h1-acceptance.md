@@ -1,5 +1,7 @@
 # Mirage 鸿蒙客户端 H1 验收记录
 
+> **历史验收记录**：设备地址、截图坐标与测试数字只代表当时环境，保留原始记录；当前构建／设备操作见 [鸿蒙测试说明](../../../harmony/TESTING.md)，现行使用见 [仓库 README](../../../README.md)。
+
 日期：2026-11-15
 计划：[2026-11-15-mirage-harmony-h1.md](2026-11-15-mirage-harmony-h1.md)（Task 10 Step 4）
 

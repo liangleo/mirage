@@ -1,5 +1,7 @@
 # Android 客户端对齐鸿蒙侧实施计划
 
+> **历史实施计划**：“待终验”和 144 项测试等状态保留当时记录；后续 USB 回切及 UI 已完成验收，不据此重跑旧计划。现行使用见 [仓库 README](../../../README.md)，线格式见 [协议说明](../../../protocol/README.md)，最新界面与验收见 [原生 UI 记录](../../2026-12-02-native-ui-redesign.md)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 让 Android 客户端在协议、传输、会话与 UI 布局上与鸿蒙原生客户端一致，并修复当前 UDP 不兼容。

@@ -1,5 +1,7 @@
 # Mirage 鸿蒙客户端 H1（Wi-Fi 出画面）Implementation Plan
 
+> **历史实施计划**：保留当时步骤与验收记录，不作为当前待执行任务。现行使用见 [仓库 README](../../../README.md)，线格式见 [协议说明](../../../protocol/README.md)，设备操作见 [鸿蒙测试说明](../../../harmony/TESTING.md)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 鸿蒙客户端通过 Wi-Fi（TCP 明文 / TLS 指纹固定）连上 Mac，完成协议握手、AVCodec 硬解与 XComponent 上屏，60fps 出画面并显示统计。

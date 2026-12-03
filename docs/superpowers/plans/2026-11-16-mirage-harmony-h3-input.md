@@ -1,5 +1,7 @@
 # Mirage 鸿蒙客户端 H3（输入）Implementation Plan
 
+> **历史实施计划**：保留当时步骤与验收记录，不作为当前待执行任务。现行使用见 [仓库 README](../../../README.md)，线格式见 [协议说明](../../../protocol/README.md)，最新界面见 [原生 UI 记录](../../2026-12-02-native-ui-redesign.md)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 鸿蒙客户端把触摸、鼠标手势、硬件键盘和软键盘 IME 转成 Mirage 输入消息发给 Mac，并遵守服务端 `input_caps` / CTRL 门控，断开或切页时释放所有按键。

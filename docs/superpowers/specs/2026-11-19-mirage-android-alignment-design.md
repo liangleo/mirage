@@ -1,5 +1,7 @@
 # Mirage Android 客户端对齐鸿蒙侧设计
 
+> **历史设计稿**：正文描述 2026-11-19 对齐前的差异与当时验收状态，不代表当前 Android 仍不支持 UDP 或 AUTO。对齐已完成，现行使用见 [仓库 README](../../../README.md)，线格式见 [协议说明](../../../protocol/README.md)，后续界面调整见 [原生 UI 记录](../../2026-12-02-native-ui-redesign.md)。
+
 版本：v1.0（2026-11-19）
 上位设计：[Mirage 设计文档](2026-11-13-mirage-design.md)（协议与 Mac 端以该文档为准）
 对照实现：[鸿蒙原生客户端设计](2026-11-15-mirage-harmony-client-design.md) v1.4

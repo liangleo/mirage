@@ -1,5 +1,7 @@
 # Mirage M5 实施计划（v1.1 输入回传：触控、键盘、手写笔）
 
+> **历史实施计划**：保留当时步骤与验收记录，不作为当前待执行任务。现行使用见 [仓库 README](../../../README.md)，线格式见 [协议说明](../../../protocol/README.md)，最新界面见 [原生 UI 记录](../../2026-12-02-native-ui-redesign.md)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在显示链路上增加输入回传：Android 触控/手势/键盘/手写笔 → Mac CGEvent 注入，做到可日常操作扩展屏且断连不卡键。
