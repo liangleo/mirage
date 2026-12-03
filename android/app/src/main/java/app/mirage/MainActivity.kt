@@ -13,10 +13,15 @@ import android.os.Looper
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.SystemBarStyle
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,12 +51,6 @@ class MainActivity : ComponentActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var controller: SessionController
 
-    private val backCallback = object : OnBackPressedCallback(false) {
-        override fun handleOnBackPressed() {
-            // 播放页只允许通过工具条断开，避免误触退出。
-        }
-    }
-
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -79,8 +78,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+        )
 
         ContextCompat.registerReceiver(
             this,
@@ -104,8 +108,6 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        onBackPressedDispatcher.addCallback(this, backCallback)
-
         val preferences = getSharedPreferences("mirage", Context.MODE_PRIVATE)
         controller = SessionController(this, mainHandler, preferences) { enabled ->
             setKeepScreenOn(enabled)
@@ -114,10 +116,23 @@ class MainActivity : ComponentActivity() {
         setContent {
             val ui by controller.ui.collectAsState()
             val context = LocalContext.current
+            val imeVisible = WindowInsets.isImeVisible
             var dock by remember { mutableStateOf(DockState()) }
 
             SideEffect {
-                backCallback.isEnabled = ui.inStream
+                updateSystemBars(ui.inStream)
+            }
+
+            BackHandler(enabled = ui.inStream) {
+                when {
+                    ui.keyboardVisible -> controller.toggleKeyboard()
+                    dock.open -> dock = dock.apply(DockIntent.ToggleOpen).state
+                    else -> controller.disconnect()
+                }
+            }
+
+            LaunchedEffect(imeVisible) {
+                if (!imeVisible && ui.keyboardVisible) controller.toggleKeyboard()
             }
 
             LaunchedEffect(ui.inStream) {
@@ -155,7 +170,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            MaterialTheme {
+            app.mirage.ui.MirageTheme {
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (ui.inStream) {
                         StreamScreen(
@@ -163,6 +178,8 @@ class MainActivity : ComponentActivity() {
                             stats = controller.stats,
                             dock = dock,
                             onDockIntent = { dispatchDock(it) },
+                            onRetryNow = { controller.retryNow() },
+                            onEndStream = { controller.disconnect() },
                             onInputFrame = { controller.inputFrame(it) },
                             onSurfaceReady = { view, newSurface ->
                                 controller.onSurfaceReady(view, newSurface)
@@ -185,7 +202,7 @@ class MainActivity : ComponentActivity() {
 
         controller.attachKeyboard()
         controller.start()
-        hideSystemBars()
+        updateSystemBars(controller.ui.value.inStream)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -199,7 +216,7 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            hideSystemBars()
+            updateSystemBars(controller.ui.value.inStream)
         }
     }
 
@@ -229,10 +246,13 @@ class MainActivity : ComponentActivity() {
         return super.onKeyUp(keyCode, event)
     }
 
-    private fun hideSystemBars() {
-        WindowCompat.setDecorFitsSystemWindows(window, false)
+    private fun updateSystemBars(streaming: Boolean) {
         WindowInsetsControllerCompat(window, window.decorView).apply {
-            hide(WindowInsetsCompat.Type.systemBars())
+            if (streaming) hide(WindowInsetsCompat.Type.statusBars())
+            else show(WindowInsetsCompat.Type.statusBars())
+            show(WindowInsetsCompat.Type.navigationBars())
+            isAppearanceLightStatusBars = !streaming
+            isAppearanceLightNavigationBars = !streaming
             systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }

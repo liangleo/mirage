@@ -355,7 +355,7 @@ class SessionController(
             }
 
             TransportKind.WAIT_USB -> update {
-                it.copy(connecting = false, status = "等待 USB 连接…（未检测到设备）")
+                it.copy(connecting = true, status = "等待 USB 连接…（未检测到设备）")
             }
 
             TransportKind.USB -> {
@@ -473,6 +473,17 @@ class SessionController(
                 videoHeight = 0
             )
         }
+    }
+
+    fun retryNow() {
+        if (uiState.value.overlay == null || manualDisconnect || !autoReconnectEnabled) return
+        if (reconnectDeadlineMs >= 0 && System.currentTimeMillis() >= reconnectDeadlineMs) {
+            giveUpReconnect()
+            return
+        }
+        val pending = reconnectRunnable ?: return
+        mainHandler.removeCallbacks(pending)
+        pending.run()
     }
 
     fun switchTransport(mode: TransportMode) {
@@ -805,6 +816,8 @@ class SessionController(
         }
 
         val runnable = Runnable {
+            reconnectRunnable = null
+            update { it.copy(overlay = it.overlay?.copy(canRetry = false)) }
             if (activity.isFinishing || activity.isDestroyed || !autoReconnectEnabled || manualDisconnect) {
                 return@Runnable
             }
@@ -814,6 +827,7 @@ class SessionController(
             connect(lastHost ?: savedHost, lastPort.takeIf { it > 0 } ?: savedPort, isReconnect = true)
         }
         reconnectRunnable = runnable
+        update { it.copy(overlay = it.overlay?.copy(canRetry = true)) }
         mainHandler.postDelayed(runnable, delayMs)
     }
 

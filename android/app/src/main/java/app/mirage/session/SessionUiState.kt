@@ -2,7 +2,7 @@ package app.mirage.session
 
 import app.mirage.net.TransportMode
 
-data class ReconnectOverlay(val message: String, val remainSec: Int)
+data class ReconnectOverlay(val message: String, val remainSec: Int, val canRetry: Boolean = false)
 
 data class SessionUiState(
     val inStream: Boolean = false,

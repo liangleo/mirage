@@ -8,11 +8,16 @@ data class StatsSnapshot(
     val e2eMs: Long = -1,
     val rttMs: Long = -1,
     val codec: String = "",
-    val e2eP95Ms: Long = -1
+    val e2eP95Ms: Long = -1,
+    val hasVideoSample: Boolean = false,
+    val hasDecodeSample: Boolean = false
 )
 
 class StreamStats {
     private var frames = 0
+    private var hasVideoSample = false
+    @Volatile
+    private var hasDecodeSample = false
     private var bytes = 0L
     private var lastTickMs = 0L
 
@@ -43,6 +48,7 @@ class StreamStats {
         if (lastTickMs == 0L) {
             lastTickMs = nowMs
         }
+        hasVideoSample = true
         frames++
         bytes += byteCount
     }
@@ -54,6 +60,7 @@ class StreamStats {
 
     fun setDecodeMs(value: Long) {
         decodeMs = value
+        hasDecodeSample = true
     }
 
     @Synchronized
@@ -99,7 +106,7 @@ class StreamStats {
         frames = 0
         bytes = 0
         lastTickMs = nowMs
-        return StatsSnapshot(fps, decodeMs, bitrateMbps, dropped, e2eMs, rttMs, codecLabel, p95())
+        return StatsSnapshot(fps, decodeMs, bitrateMbps, dropped, e2eMs, rttMs, codecLabel, p95(), hasVideoSample, hasDecodeSample)
     }
 
     private fun p95(): Long {
