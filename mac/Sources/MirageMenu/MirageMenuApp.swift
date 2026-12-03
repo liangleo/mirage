@@ -9,8 +9,9 @@ private func centerWindowOnPrimaryScreen(title: String) {
     DispatchQueue.main.async {
         guard let window = NSApplication.shared.windows.first(where: { $0.title == title }),
               let screen = NSScreen.screens.first else { return }
-        let size = window.frame.size
         let visible = screen.visibleFrame
+        let size = NSSize(width: min(760, visible.width), height: min(640, visible.height))
+        window.setContentSize(size)
         window.setFrameOrigin(NSPoint(
             x: visible.midX - size.width / 2,
             y: visible.midY - size.height / 2
@@ -27,7 +28,7 @@ struct MirageMenuApp: App {
         Window("Mirage", id: "main") {
             MainView(controller: controller)
         }
-        .defaultSize(width: 520, height: 900)
+        .defaultSize(width: 760, height: 640)
         .windowResizability(.contentMinSize)
 
         MenuBarExtra("Mirage", systemImage: "display") {
@@ -149,202 +150,479 @@ struct StatusMenu: View {
 
 struct MainView: View {
     @ObservedObject var controller: HelperController
-    @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var selectedTab = Tab.display
+    @State private var showingQRCode = false
+
+    private enum Tab: String, CaseIterable {
+        case display = "显示与连接"
+        case input = "输入与权限"
+        case logs = "日志"
+
+        var symbol: String {
+            switch self {
+            case .display: "display.2"
+            case .input: "cursorarrow"
+            case .logs: "text.alignleft"
+            }
+        }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 10) {
-                Image(systemName: "display")
-                    .font(.system(size: 30))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Mirage")
-                        .font(.title2.bold())
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(controller.isRunning ? Color.green : Color.gray)
-                            .frame(width: 8, height: 8)
-                        Text(controller.status)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle("服务", isOn: Binding(
-                    get: { controller.isRunning },
-                    set: { enabled in
-                        if enabled {
-                            controller.start()
-                        } else {
-                            controller.stop()
-                        }
-                    }
-                ))
-                .toggleStyle(.switch)
-
-                Toggle("启动 App 后自动启动服务", isOn: Binding(
-                    get: { controller.autoStartOnLaunch },
-                    set: { controller.setAutoStartOnLaunch($0) }
-                ))
-                .toggleStyle(.switch)
-
-                Text("服务开启后，同时提供 USB（AOA）与 Wi-Fi（局域网）连接")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Toggle("登录时自动启动 Mirage", isOn: Binding(
-                    get: { controller.launchAtLogin },
-                    set: { controller.setLaunchAtLogin($0) }
-                ))
-                .toggleStyle(.switch)
-            }
-
-            GroupBox("连接设置") {
-                VStack(alignment: .leading, spacing: 12) {
-                    Picker("模式", selection: Binding(
-                        get: { controller.mode },
-                        set: { controller.setMode($0) }
-                    )) {
-                        Text("副屏（虚拟显示器）").tag(HelperController.Mode.extend)
-                        Text("镜像主屏").tag(HelperController.Mode.mirror)
-                    }
-                    .pickerStyle(.segmented)
-
-                    Picker("分辨率", selection: Binding(
-                        get: { controller.resolution },
-                        set: { controller.setResolution($0) }
-                    )) {
-                        ForEach(HelperController.resolutions, id: \.self) { resolution in
-                            Text(resolution.label).tag(resolution)
-                        }
-                    }
-
-                    Picker("副屏位置", selection: Binding(
-                        get: { controller.position },
-                        set: { controller.setPosition($0) }
-                    )) {
-                        Text(HelperController.DisplayPosition.right.label)
-                            .tag(HelperController.DisplayPosition.right)
-                        Text(HelperController.DisplayPosition.left.label)
-                            .tag(HelperController.DisplayPosition.left)
-                    }
-                    .disabled(controller.mode != .extend)
-
-                    Picker("帧率", selection: Binding(
-                        get: { controller.fps },
-                        set: { controller.setFPS($0) }
-                    )) {
-                        ForEach(HelperController.frameRates, id: \.self) { fps in
-                            Text("\(fps) fps").tag(fps)
-                        }
-                    }
-                }
-                .padding(8)
-            }
-
-            GroupBox("输入控制") {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(controller.accessibilityGranted ? Color.green : Color.orange)
-                            .frame(width: 8, height: 8)
-                        Text(controller.accessibilityGranted ? "辅助功能已授权" : "需要辅助功能授权（键盘注入）")
-                        Spacer()
-                        Button(controller.accessibilityGranted ? "打开设置" : "去授权") {
-                            controller.requestAccessibility()
-                        }
-                    }
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(controller.secureInput ? Color.orange : Color.green)
-                            .frame(width: 8, height: 8)
-                        Text(controller.secureInput ? "安全输入已开启，键盘暂停注入" : "未检测到安全输入")
-                            .foregroundStyle(.secondary)
-                    }
-                    Toggle("输入暂停", isOn: Binding(
-                        get: { controller.inputPaused },
-                        set: { controller.setInputPaused($0) }
-                    ))
-                    .toggleStyle(.switch)
-                }
-                .padding(8)
-            }
-
-            if controller.isRunning {
-                GroupBox("扫码配对（Wi-Fi）") {
-                    if let pairing = controller.pairing {
-                        HStack(alignment: .top, spacing: 12) {
-                            if let image = makeQRCode(for: pairing) {
-                                Image(nsImage: image)
-                                    .interpolation(.none)
-                                    .resizable()
-                                    .frame(width: 150, height: 150)
-                                    .background(Color.white)
+        HStack(spacing: 0) {
+            sidebar
+            Divider()
+            VStack(alignment: .leading, spacing: 20) {
+                header
+                if selectedTab == .logs {
+                    logPanel
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            if selectedTab == .display {
+                                displayDiagram
+                                displayOptions
+                                pairingStrip
+                            } else {
+                                inputOptions
                             }
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(verbatim: "\(pairing.host):\(pairing.port)")
-                                    .font(.system(.body, design: .monospaced))
-                                Text("指纹 \(pairing.fingerprintHex.prefix(8))")
-                                    .foregroundStyle(.secondary)
-                                Button("复制配对链接") {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(
-                                        pairing.encodeURL()?.absoluteString ?? "",
-                                        forType: .string
-                                    )
+                        }
+                        .padding(.bottom, 4)
+                    }
+                }
+            }
+            .padding(28)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .background {
+            if reduceTransparency {
+                Color(white: 0.95)
+            } else {
+                Rectangle().fill(.regularMaterial)
+                LinearGradient(colors: [.white.opacity(0.65), Color(white: 0.9).opacity(0.3)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+        }
+        .foregroundStyle(Color(white: 0.17))
+        .tint(Color(white: 0.28))
+        .frame(minWidth: 680, minHeight: 560)
+        .preferredColorScheme(.light)
+        .onAppear { centerWindowOnPrimaryScreen(title: "Mirage") }
+        .onChange(of: controller.isRunning) { _, running in
+            if !running { showingQRCode = false }
+        }
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            HStack(spacing: 9) {
+                BrandMark()
+                    .frame(width: 40, height: 40)
+                    .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+                Text("Mirage")
+                    .font(.system(size: 19, weight: .semibold))
+                    .tracking(-0.5)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 24)
+
+            VStack(spacing: 5) {
+                ForEach(Tab.allCases, id: \.self) { tab in
+                    Button {
+                        selectedTab = tab
+                    } label: {
+                        Label(tab.rawValue, systemImage: tab.symbol)
+                            .font(.system(size: 12, weight: selectedTab == tab ? .semibold : .regular))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 11)
+                            .background {
+                                if selectedTab == tab {
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .fill(.regularMaterial)
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 8)
+                                                .stroke(.white.opacity(0.8), lineWidth: 1)
+                                        }
+                                        .shadow(color: .black.opacity(0.05), radius: 3, y: 2)
                                 }
                             }
-                            Spacer()
-                        }
-                        .padding(6)
-                    } else {
-                        Text("开启 Wi-Fi 连接后显示二维码")
+                            .contentShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 9)
+            Spacer(minLength: 20)
+            VStack(alignment: .leading, spacing: 12) {
+                Divider()
+                HStack(alignment: .top, spacing: 7) {
+                    Circle()
+                        .fill(controller.isRunning ? Color.green : Color.gray)
+                        .frame(width: 7, height: 7)
+                        .padding(.top, 4)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(controller.isRunning ? "服务已开启" : "服务已关闭")
+                            .font(.system(size: 12, weight: .medium))
+                        Text(controller.status)
+                            .font(.system(size: 10))
                             .foregroundStyle(.secondary)
-                            .padding(6)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
-
-            HStack {
-                Button("日志文件") {
-                    NSWorkspace.shared.open(controller.logURL)
-                }
-                Button("屏幕录制设置") {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 18)
+        }
+        .frame(width: 155)
+        .background {
+            if reduceTransparency {
+                Color(white: 0.92)
+            } else {
+                Rectangle().fill(.thinMaterial)
             }
+        }
+    }
 
+    private var header: some View {
+        HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("日志")
-                        .font(.headline)
-                    Spacer()
-                    Text("自动滚动")
-                        .font(.caption)
+                Text(selectedTab.rawValue)
+                    .font(.system(size: 25, weight: .semibold))
+                    .tracking(-0.7)
+                Text(selectedTab == .display ? "通过 USB 或 Wi-Fi，连接你的另一块屏幕" :
+                     selectedTab == .input ? "管理输入控制与系统权限" : "查看服务运行记录")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            if selectedTab == .display {
+                Toggle("服务", isOn: Binding(
+                    get: { controller.isRunning },
+                    set: { $0 ? controller.start() : controller.stop() }
+                ))
+                .toggleStyle(.switch)
+                .fixedSize()
+            }
+        }
+    }
+
+    private var displayDiagram: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("显示器布局")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            HStack(alignment: .center, spacing: 14) {
+                if controller.mode == .extend && controller.position == .left {
+                    secondaryDisplay
+                    diagramLink
+                    macDisplay
+                } else {
+                    macDisplay
+                    diagramLink
+                    secondaryDisplay
+                }
+            }
+            .frame(maxWidth: .infinity)
+            Text(controller.mode == .mirror ? "镜像主屏 · 两端显示相同内容" : "副屏 · \(controller.position.label)")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(16)
+        .background {
+            RoundedRectangle(cornerRadius: 14).fill(.regularMaterial)
+            RoundedRectangle(cornerRadius: 14)
+                .fill(LinearGradient(colors: [.white.opacity(0.7), Color(white: 0.79).opacity(0.4)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.85), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.06), radius: 7, y: 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(controller.mode == .mirror ? "Mac 主屏镜像到连接设备" : "Mac 主屏，副屏位于\(controller.position.label)")
+    }
+
+    private var macDisplay: some View {
+        VStack(spacing: 9) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(LinearGradient(colors: [.white, Color(white: 0.82)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(Color(white: 0.55), lineWidth: 1)
+                    .padding(5)
+                Image(systemName: "macbook")
+                    .font(.system(size: 27, weight: .light))
+                    .foregroundStyle(Color(white: 0.38))
+            }
+            .frame(width: 146, height: 91)
+            .overlay { RoundedRectangle(cornerRadius: 7).stroke(.white, lineWidth: 1) }
+            .shadow(color: .black.opacity(0.1), radius: 6, y: 4)
+            Text("Mac 主屏").font(.system(size: 11, weight: .medium))
+        }
+    }
+
+    private var secondaryDisplay: some View {
+        VStack(spacing: 9) {
+            DevicePlanes()
+                .foregroundStyle(Color(white: 0.4))
+                .frame(width: 63, height: 53)
+                .frame(width: 130, height: 91)
+                .background(.white.opacity(0.35), in: RoundedRectangle(cornerRadius: 7))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 7)
+                        .stroke(Color(white: 0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                }
+            Text(controller.mode == .mirror ? "镜像屏幕" : "扩展屏幕")
+                .font(.system(size: 11, weight: .medium))
+        }
+    }
+
+    private var diagramLink: some View {
+        Image(systemName: controller.mode == .mirror ? "equal" : "arrow.left.and.right")
+            .font(.system(size: 12, weight: .light))
+            .foregroundStyle(.secondary)
+            .padding(.bottom, 24)
+    }
+
+    private var displayOptions: some View {
+        VStack(spacing: 0) {
+            settingRow("模式") {
+                Picker("模式", selection: Binding(
+                    get: { controller.mode }, set: { controller.setMode($0) }
+                )) {
+                    Text("副屏").tag(HelperController.Mode.extend)
+                    Text("镜像").tag(HelperController.Mode.mirror)
+                }
+                .pickerStyle(.segmented)
+            }
+            settingRow("副屏位置") {
+                Picker("副屏位置", selection: Binding(
+                    get: { controller.position }, set: { controller.setPosition($0) }
+                )) {
+                    Text("主屏右侧").tag(HelperController.DisplayPosition.right)
+                    Text("主屏左侧").tag(HelperController.DisplayPosition.left)
+                }
+                .disabled(controller.mode != .extend)
+            }
+            settingRow("分辨率") {
+                Picker("分辨率", selection: Binding(
+                    get: { controller.resolution }, set: { controller.setResolution($0) }
+                )) {
+                    ForEach(HelperController.resolutions, id: \.self) { resolution in
+                        Text(resolution.label).tag(resolution)
+                    }
+                }
+            }
+            settingRow("帧率") {
+                Picker("帧率", selection: Binding(
+                    get: { controller.fps }, set: { controller.setFPS($0) }
+                )) {
+                    ForEach(HelperController.frameRates, id: \.self) { fps in
+                        Text("\(fps) fps").tag(fps)
+                    }
+                }
+            }
+        }
+        .pickerStyle(.menu)
+        .buttonStyle(.plain)
+        .labelsHidden()
+    }
+
+    private func settingRow<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(title).font(.system(size: 12, weight: .medium))
+                Spacer(minLength: 12)
+                content().frame(width: 182, alignment: .trailing)
+            }
+            .frame(minHeight: 42)
+            Divider().opacity(0.6)
+        }
+    }
+
+    private var pairingStrip: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Wi-Fi 配对").font(.system(size: 13, weight: .semibold))
+                if controller.isRunning, let pairing = controller.pairing {
+                    Text(verbatim: "\(pairing.host):\(pairing.port)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                    Text("指纹 \(pairing.fingerprintHex.prefix(8))")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(controller.isRunning ? "未获取到局域网地址" : "开启服务后，扫码连接同一局域网中的设备")
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
-                LogView(logURL: controller.logURL)
-                    .frame(maxWidth: .infinity, minHeight: 180, maxHeight: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
             }
+            Spacer(minLength: 0)
+            if controller.isRunning, let pairing = controller.pairing {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(pairing.encodeURL()?.absoluteString ?? "", forType: .string)
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                }
+                .help("复制配对链接")
+                .accessibilityLabel("复制配对链接")
+                Button { showingQRCode.toggle() } label: {
+                    Label("二维码", systemImage: "qrcode")
+                }
+                .popover(isPresented: $showingQRCode, arrowEdge: .bottom) {
+                    VStack(spacing: 12) {
+                        Text("Wi-Fi 配对").font(.headline)
+                        if let image = makeQRCode(for: pairing) {
+                            Image(nsImage: image)
+                                .interpolation(.none)
+                                .resizable()
+                                .frame(width: 200, height: 200)
+                                .padding(10)
+                                .background(.white, in: RoundedRectangle(cornerRadius: 8))
+                                .accessibilityLabel("Wi-Fi 配对二维码")
+                        } else {
+                            Text("二维码生成失败，请复制配对链接")
+                        }
+                        Text(verbatim: "\(pairing.host):\(pairing.port)")
+                            .font(.system(.caption, design: .monospaced))
+                        Text("在同一局域网的设备上扫码连接")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(24)
+                    .preferredColorScheme(.light)
+                }
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.regular)
+    }
 
-            HStack {
-                Button("退出 Mirage") {
-                    NSApplication.shared.terminate(nil)
+    private var inputOptions: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("启动").font(.system(size: 13, weight: .semibold))
+                Toggle("启动 App 后自动启动服务", isOn: Binding(
+                    get: { controller.autoStartOnLaunch }, set: { controller.setAutoStartOnLaunch($0) }
+                ))
+                .frame(minHeight: 38)
+                Divider()
+                Toggle("登录时自动启动 Mirage", isOn: Binding(
+                    get: { controller.launchAtLogin }, set: { controller.setLaunchAtLogin($0) }
+                ))
+                .frame(minHeight: 38)
+            }
+            VStack(alignment: .leading, spacing: 12) {
+                Text("输入控制").font(.system(size: 13, weight: .semibold))
+                HStack {
+                    Label(controller.accessibilityGranted ? "辅助功能已授权" : "需要辅助功能授权", systemImage: controller.accessibilityGranted ? "checkmark.circle" : "exclamationmark.circle")
+                    Spacer()
+                    Button(controller.accessibilityGranted ? "打开设置" : "去授权") {
+                        controller.requestAccessibility()
+                    }
                 }
-                Spacer()
-                Button("关闭窗口") {
-                    NSApplication.shared.keyWindow?.close()
+                Text("允许 Mirage 将连接设备的键盘输入传递到 Mac。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Divider()
+                Label(controller.secureInput ? "安全输入已开启，键盘暂停注入" : "未检测到安全输入", systemImage: controller.secureInput ? "lock.fill" : "lock.open")
+                    .foregroundStyle(.secondary)
+                Toggle("输入暂停", isOn: Binding(
+                    get: { controller.inputPaused }, set: { controller.setInputPaused($0) }
+                ))
+                .frame(minHeight: 34)
+            }
+            VStack(alignment: .leading, spacing: 12) {
+                Divider()
+                HStack {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("屏幕录制").font(.system(size: 13, weight: .semibold))
+                        Text("共享屏幕需要系统的屏幕录制权限。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("打开设置") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .accessibilityLabel("打开屏幕录制设置")
                 }
             }
         }
-        .padding(20)
-        .frame(width: 520)
-        .onAppear {
-            centerWindowOnPrimaryScreen(title: "Mirage")
+        .font(.system(size: 12))
+        .toggleStyle(.switch)
+    }
+
+    private var logPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("自动滚动 · helper.log")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("打开日志文件") { NSWorkspace.shared.open(controller.logURL) }
+            }
+            LogView(logURL: controller.logURL)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.8), lineWidth: 1)
+                }
         }
+    }
+}
+
+private struct BrandMark: View {
+    var body: some View {
+        GeometryReader { proxy in
+            let unit = proxy.size.width / 64
+            ZStack {
+                RoundedRectangle(cornerRadius: unit * 14)
+                    .fill(LinearGradient(colors: [Color(white: 0.28), Color(white: 0.15)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                Path { path in
+                    path.move(to: CGPoint(x: 23 * unit, y: 42 * unit))
+                    path.addLine(to: CGPoint(x: 12 * unit, y: 42 * unit))
+                    path.addLine(to: CGPoint(x: 12 * unit, y: 19 * unit))
+                    path.addLine(to: CGPoint(x: 46 * unit, y: 19 * unit))
+                    path.addLine(to: CGPoint(x: 46 * unit, y: 24 * unit))
+                }
+                .stroke(Color(white: 0.78), style: StrokeStyle(lineWidth: 5 * unit, lineJoin: .round))
+                RoundedRectangle(cornerRadius: unit * 2)
+                    .strokeBorder(.white, lineWidth: 5 * unit)
+                    .frame(width: 29 * unit, height: 23 * unit)
+                    .position(x: 40.5 * unit, y: 38.5 * unit)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct DevicePlanes: View {
+    var screenColor = Color(white: 0.94)
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let height = geometry.size.height
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: width * 0.05)
+                    .strokeBorder(lineWidth: max(1.5, width * 0.045))
+                    .frame(width: width * 0.82, height: height * 0.67)
+                RoundedRectangle(cornerRadius: width * 0.045)
+                    .fill(screenColor)
+                    .frame(width: width * 0.35, height: height * 0.79)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: width * 0.045)
+                            .strokeBorder(lineWidth: max(1.5, width * 0.045))
+                    }
+                    .offset(x: width * 0.65, y: height * 0.21)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -409,12 +687,13 @@ struct LogView: View {
             ScrollView {
                 Text(tailer.text.isEmpty ? "暂无日志" : tailer.text)
                     .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(Color.green)
+                    .foregroundStyle(Color(white: 0.23))
+                    .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
+                    .padding(14)
                     .id("bottom")
             }
-            .background(Color.black)
+            .background(.thinMaterial)
             .onChange(of: tailer.text) { _, _ in
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
