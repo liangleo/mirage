@@ -16,6 +16,11 @@ export class Runtime {
   static closedReason: string = '';
   static transportLabel: string = '';
   static transportName: string = '';
+  static retryAvailable: boolean = false;
+  static retryNow: () => void = () => {
+  };
+  static onRetryAvailability: (available: boolean) => void = (available: boolean) => {
+  };
   static onVideo: (frame: VideoFrame) => void = (frame: VideoFrame) => {
   };
   static onConfig: (config: SessionConfig) => void = (config: SessionConfig) => {
@@ -41,6 +46,11 @@ export class Runtime {
     Runtime.hasConfig = false;
     Runtime.closedReason = '';
     Runtime.transportName = '';
+    Runtime.retryAvailable = false;
+    Runtime.retryNow = () => {
+    };
+    Runtime.onRetryAvailability = (available: boolean) => {
+    };
     Runtime.onVideo = (frame: VideoFrame) => {
     };
     Runtime.onConfig = (config: SessionConfig) => {

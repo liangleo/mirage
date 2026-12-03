@@ -3,6 +3,27 @@ import { Stats } from '../../../main/ets/core/Stats';
 
 export default function statsTest() {
   describe('stats', () => {
+    it('does not count decoder configuration as a sample', 0, () => {
+      const stats = new Stats();
+      stats.setCodecLabel('HW');
+      const snap = stats.snapshot(1000);
+      expect(snap.hasVideoSample).assertFalse();
+      expect(snap.hasDecodeSample).assertFalse();
+    });
+
+    it('keeps sample presence when the next interval has no frames', 0, () => {
+      const stats = new Stats();
+      stats.onVideo(1000, 1000);
+      expect(stats.snapshot(1500).hasDecodeSample).assertFalse();
+      stats.setDecodeMs(0);
+      const snap = stats.snapshot(2000);
+      expect(snap.hasVideoSample).assertTrue();
+      expect(snap.hasDecodeSample).assertTrue();
+      expect(snap.fps).assertEqual(0);
+      expect(snap.bitrateMbps).assertEqual(0);
+      expect(snap.decodeMs).assertEqual(0);
+    });
+
     it('reports no p95 before any sample', 0, () => {
       const stats = new Stats();
       expect(stats.snapshot(1000).e2eP95Ms).assertEqual(-1);

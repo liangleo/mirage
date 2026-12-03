@@ -7,10 +7,14 @@ export class StatsSnapshot {
   e2eP95Ms: number = -1;
   rttMs: number = -1;
   codec: string = '';
+  hasVideoSample: boolean = false;
+  hasDecodeSample: boolean = false;
 }
 
 export class Stats {
   private frames: number = 0;
+  private hasVideoSample: boolean = false;
+  private hasDecodeSample: boolean = false;
   private bytes: number = 0;
   private lastTickMs: number = 0;
   private decodeMs: number = 0;
@@ -31,6 +35,7 @@ export class Stats {
     if (this.lastTickMs === 0) {
       this.lastTickMs = nowMs;
     }
+    this.hasVideoSample = true;
     this.frames += 1;
     this.bytes += byteCount;
     if (this.fbStartMs < 0) {
@@ -70,6 +75,7 @@ export class Stats {
 
   setDecodeMs(value: number): void {
     this.decodeMs = value;
+    this.hasDecodeSample = true;
   }
 
   setE2eMs(value: number): void {
@@ -116,6 +122,8 @@ export class Stats {
     snap.e2eP95Ms = this.percentile95();
     snap.rttMs = this.rttMs;
     snap.codec = this.codecLabel;
+    snap.hasVideoSample = this.hasVideoSample;
+    snap.hasDecodeSample = this.hasDecodeSample;
     return snap;
   }
 

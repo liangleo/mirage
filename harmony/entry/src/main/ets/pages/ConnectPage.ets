@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
-import { display } from '@kit.ArkUI';
+import { display, window } from '@kit.ArkUI';
 import { router } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { scanBarcode } from '@kit.ScanKit';
@@ -16,6 +16,8 @@ import { TcpTransport } from '../transport/TcpTransport';
 import { NativeUdpReceiver } from '../transport/NativeUdpReceiver';
 import { TlsTransport } from '../transport/TlsTransport';
 import { Transport } from '../transport/Transport';
+import { MirageTheme } from '../ui/Theme';
+import { ManualConnectDialog } from '../ui/ManualConnectDialog';
 import { selectTransport, TransportChoice, TransportKind } from '../transport/TransportSelector';
 import {
   hasUsbAccessory,
@@ -78,11 +80,24 @@ struct ConnectPage {
   @State private pairingUrl: string = '';
   @State private status: string = '未连接';
   @State private busy: boolean = false;
+  private manualDialog: CustomDialogController | null = null;
+  @State private landscape: boolean = false;
+  @State private compact: boolean = false;
+  @State private cutoutLeft: number = 0;
+  @State private cutoutRight: number = 0;
+  private cutoutWindow: window.Window | null = null;
+  private cutoutPending: boolean = false;
+  private pageAlive: boolean = false;
+  private cutoutListener: (event: window.AvoidAreaOptions) => void = (event: window.AvoidAreaOptions) => {
+    if (event.type === window.AvoidAreaType.TYPE_CUTOUT) {
+      this.updateCutout(event.area);
+    }
+  };
   private store: SettingsStore | null = null;
   private hello: Hello = new Hello();
   private pushed: boolean = false;
   private discovery: MdnsDiscovery | null = null;
-  private usbWaitTimer: number = -1;
+  @State private usbWaitTimer: number = -1;
   private usbWaitDeadlineMs: number = 0;
   private usbWanted: boolean = false;
   // AUTO 走 Wi-Fi/TCP 时盯住配件：插回数据线就切回 USB
@@ -95,6 +110,7 @@ struct ConnectPage {
   private waitDeadlineMs: number = 0;
   // AUTO 降级全部失败后，每隔几秒重试 Wi-Fi/TCP，等 Mac 服务重新启动
   private retryTimer: number = -1;
+  private retryGeneration: number = 0;
   // 已配对/已手填的 Wi-Fi 地址；AUTO 切模式时用它恢复输入框
   private pairedHost: string = '';
   private pairedPort: number = 0;
@@ -104,10 +120,27 @@ struct ConnectPage {
   private lastKind: TransportKind | null = null;
 
   aboutToAppear(): void {
+    this.pageAlive = true;
+    Runtime.retryNow = () => {
+      this.retryNow();
+    };
+    this.observeCutout();
     this.init();
   }
 
   aboutToDisappear(): void {
+    this.pageAlive = false;
+    Runtime.retryNow = () => {
+    };
+    if (this.cutoutWindow !== null) {
+      try {
+        this.cutoutWindow.off('avoidAreaChange', this.cutoutListener);
+      } catch (err) {
+        hilog.warn(DOMAIN, TAG, 'cutout listener cleanup failed: %{public}s', (err as Error).message);
+      }
+      this.cutoutWindow = null;
+    }
+    this.manualDialog?.close();
     if (this.discovery !== null) {
       this.discovery.stop();
       this.discovery = null;
@@ -118,6 +151,7 @@ struct ConnectPage {
   }
 
   onPageShow(): void {
+    this.observeCutout();
     this.pushed = false;
     if (Runtime.session === null) {
       // 用户手动断开或等待超时后退回：停止所有自动重连
@@ -128,6 +162,69 @@ struct ConnectPage {
       this.usbWanted = false;
       this.waitDeadlineMs = 0;
     }
+  }
+
+  onPageHide(): void {
+    this.manualDialog?.close();
+  }
+
+  private updateCutout(area: window.AvoidArea): void {
+    this.cutoutLeft = this.getUIContext().px2vp(area.leftRect.width);
+    this.cutoutRight = this.getUIContext().px2vp(area.rightRect.width);
+  }
+
+  private observeCutout(): void {
+    if (this.cutoutWindow !== null) {
+      try {
+        this.updateCutout(this.cutoutWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT));
+      } catch (err) {
+        hilog.warn(DOMAIN, TAG, 'cutout query failed: %{public}s', (err as Error).message);
+      }
+      return;
+    }
+    if (this.cutoutPending) {
+      return;
+    }
+    this.cutoutPending = true;
+    window.getLastWindow(getContext(this)).then((win: window.Window) => {
+      if (!this.pageAlive) {
+        return;
+      }
+      win.on('avoidAreaChange', this.cutoutListener);
+      this.cutoutWindow = win;
+      this.updateCutout(win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT));
+    }).catch((err: Error) => {
+      hilog.warn(DOMAIN, TAG, 'cutout setup failed: %{public}s', err.message);
+    }).finally(() => {
+      this.cutoutPending = false;
+    });
+  }
+
+  private openManual(): void {
+    this.manualDialog?.close();
+    this.manualDialog = new CustomDialogController({
+      builder: ManualConnectDialog({
+        initialHost: this.host,
+        initialPort: this.portText,
+        initialPairingUrl: this.pairingUrl,
+        onSave: (host: string, port: string, pairingUrl: string) => {
+          this.host = host;
+          this.portText = port;
+          this.pairingUrl = pairingUrl;
+        },
+        onImport: (pairingUrl: string) => {
+          this.pairingUrl = pairingUrl;
+          this.applyPairing();
+        },
+        onDiscover: () => { this.discover(); }
+      }),
+      customStyle: true,
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      maskColor: '#47000000',
+      keyboardAvoidMode: KeyboardAvoidMode.DEFAULT
+    });
+    this.manualDialog.open();
   }
 
   private async init(): Promise<void> {
@@ -262,8 +359,11 @@ struct ConnectPage {
       this.notifyWaiting((this.usbDropped ? 'USB 已断开，' : '连接中断，') +
         (this.autoStage === 1 ? '正在尝试 Wi-Fi…' : '正在尝试 TCP…'));
       // 串流页会保持显示（遮罩），这里只建新会话；等它出配置后页面自己清遮罩
+      const generation = this.retryGeneration;
       setTimeout(() => {
-        this.connect(true);
+        if (generation === this.retryGeneration) {
+          this.connect(true);
+        }
       }, 50);
       return;
     }
@@ -309,6 +409,14 @@ struct ConnectPage {
     Runtime.onClosed(reason);
   }
 
+  private retryNow(): void {
+    if (this.retryTimer === -1 || this.busy || Date.now() > this.waitDeadlineMs) {
+      return;
+    }
+    this.stopRetry();
+    this.connect(true);
+  }
+
   private startRetry(): void {
     if (this.retryTimer !== -1) {
       return;
@@ -317,6 +425,8 @@ struct ConnectPage {
       this.waitDeadlineMs = Date.now() + RECONNECT_WINDOW_MS;
     }
     this.retryTimer = setTimeout(() => {
+      Runtime.retryAvailable = false;
+      Runtime.onRetryAvailability(false);
       this.retryTimer = -1;
       if (Date.now() > this.waitDeadlineMs) {
         return;
@@ -328,9 +438,14 @@ struct ConnectPage {
       // AUTO 下重试从 USB 优先开始：数据线可用时切回低延迟通道
       this.connect(true);
     }, AUTO_RETRY_MS);
+    Runtime.retryAvailable = true;
+    Runtime.onRetryAvailability(true);
   }
 
   private stopRetry(): void {
+    this.retryGeneration += 1;
+    Runtime.retryAvailable = false;
+    Runtime.onRetryAvailability(false);
     if (this.retryTimer !== -1) {
       clearTimeout(this.retryTimer);
       this.retryTimer = -1;
@@ -383,8 +498,11 @@ struct ConnectPage {
     this.autoStage = 0;
     this.usbDropped = false;
     // 等服务端彻底释放旧连接（helper 只接受一个客户端）再开新会话
+    const generation = this.retryGeneration;
     setTimeout(() => {
-      this.connect();
+      if (generation === this.retryGeneration) {
+        this.connect();
+      }
     }, 300);
   }
 
@@ -680,96 +798,323 @@ struct ConnectPage {
     }
   }
 
-  build() {
-    Column({ space: 14 }) {
-      Text('Mirage').fontSize(28).fontWeight(FontWeight.Bold)
-      Text(this.status).fontSize(16).fontColor('#888888')
+  private modeHint(): string {
+    if (this.mode === TransportMode.WIFI) {
+      return '通过局域网连接 Mac';
+    }
+    if (this.mode === TransportMode.TCP) {
+      return '通过 TCP 调试通道连接';
+    }
+    if (this.mode === TransportMode.USB) {
+      return '通过 USB 数据线连接';
+    }
+    return '优先使用 USB，断开时切回 Wi-Fi';
+  }
 
-      Row({ space: 10 }) {
-        Text('主机').width(56).fontSize(14)
-        TextInput({ text: this.host, placeholder: '192.168.1.10' })
+  @Builder
+  private header() {
+    Row({ space: 10 }) {
+      Image($r('app.media.brand_logo')).width(25).height(25)
+      Text('Mirage').fontSize(18).fontWeight(FontWeight.Medium).fontColor(MirageTheme.ink)
+      Blank()
+      Button({ type: ButtonType.Normal }) {
+        Image($r('app.media.ic_settings_normal')).width(21).height(21)
+      }
+      .width(44)
+      .height(44)
+      .backgroundColor(Color.Transparent)
+      .borderRadius(12)
+      .accessibilityText('连接设置')
+      .enabled(!this.busy)
+      .onClick(() => {
+        this.openManual();
+      })
+    }
+    .width('100%')
+    .constraintSize({ maxWidth: 1040 })
+    .margin({ bottom: this.compact ? 8 : 20 })
+    .flexShrink(0)
+  }
+
+  @Builder
+  private macCard() {
+    Column({ space: 0 }) {
+      Text('连接 Mac')
+        .fontSize(31)
+        .lineHeight(39)
+        .letterSpacing(-1)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(MirageTheme.ink)
+        .margin({ bottom: 6 })
+      Text('将这台设备用作 Mac 的副屏或镜像屏。')
+        .fontSize(13)
+        .lineHeight(20)
+        .fontColor(MirageTheme.muted)
+        .margin({ bottom: this.compact ? 8 : 17 })
+      Text('当前 Mac')
+        .fontSize(12)
+        .lineHeight(17)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(MirageTheme.muted)
+        .margin({ bottom: 7 })
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 12 }) {
+          Stack() {
+            Image($r('app.media.ic_mac_display')).width(20).height(20)
+          }
+          .width(34)
+          .height(34)
+          .backgroundColor(MirageTheme.mutedFill)
+          .borderRadius(10)
+          Column({ space: 5 }) {
+            Text(this.host.trim().length > 0 ? this.host : '未选择 Mac')
+              .fontSize(14)
+              .lineHeight(19)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(MirageTheme.ink)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.host.trim().length > 0 ?
+              `${this.fingerprint.length === 64 ? '已配对' : '连接地址'} · 端口 ${this.portText || '自动'}` :
+              '发现附近的 Mac，或扫码配对')
+              .fontSize(11)
+              .lineHeight(15)
+              .fontColor(MirageTheme.muted)
+          }
+          .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
-          .onChange((value: string) => {
-            this.host = value;
-          })
-        TextInput({ text: this.portText, placeholder: '7777' })
-          .width(90)
-          .type(InputType.Number)
-          .onChange((value: string) => {
-            this.portText = value;
-          })
+          if (this.host.trim().length > 0 && this.fingerprint.trim().length > 0) {
+            Image($r('app.media.ic_check')).width(20).height(20)
+          } else if (this.host.trim().length === 0) {
+            Image($r('app.media.ic_chevron')).width(18).height(18)
+          }
+        }
+        .width('100%')
+        .padding(14)
       }
       .width('100%')
+      .constraintSize({ minHeight: 72 })
+      .backgroundColor(Color.White)
+      .border({ width: 1, color: MirageTheme.edge })
+      .borderRadius(16)
+      .shadow({ radius: 3, color: '#0D000000', offsetY: 2 })
+      .enabled(!this.busy)
+      .accessibilityText(this.host.trim().length > 0 ? `编辑 Mac ${this.host}` : '未选择 Mac，发现 Mac')
+      .onClick(() => {
+        if (this.host.trim().length > 0) {
+          this.openManual();
+        } else {
+          this.discover();
+        }
+      })
+      Row({ space: 7 }) {
+        if (this.busy) {
+          LoadingProgress().width(14).height(14).color(MirageTheme.ink)
+        } else {
+          Circle().width(5).height(5).fill(MirageTheme.muted)
+        }
+        Text(this.status).fontSize(12).lineHeight(17).fontColor(MirageTheme.muted).layoutWeight(1)
+      }
+      .width('100%')
+      .padding({ top: 6, bottom: 6 })
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
 
-      TextInput({ text: this.pairingUrl, placeholder: 'mirage://pair?…（可选）' })
-        .width('100%')
-        .onChange((value: string) => {
-          this.pairingUrl = value;
-        })
+  @Builder
+  private modeTab(label: string, mode: TransportMode) {
+    Button(label, { type: ButtonType.Normal })
+      .height(48)
+      .layoutWeight(1)
+      .padding(2)
+      .fontSize(13)
+      .fontWeight(this.mode === mode ? FontWeight.Bold : FontWeight.Medium)
+      .fontColor(MirageTheme.ink)
+      .backgroundColor(this.mode === mode ? Color.White : Color.Transparent)
+      .borderRadius(mode === TransportMode.AUTO || mode === TransportMode.USB ? 16 : 4)
+      .enabled(!this.busy)
+      .accessibilityText(`${label}${this.mode === mode ? '，已选择' : ''}`)
+      .onClick(() => {
+        this.selectMode(mode);
+      })
+  }
 
+  @Builder
+  private connectionAction(label: string, icon: Resource, scan: boolean) {
+    Button({ type: ButtonType.Normal }) {
       Row({ space: 8 }) {
-        Button('导入配对')
-          .fontSize(14)
-          .onClick(() => {
-            this.applyPairing();
-          })
-        Button('AUTO')
-          .fontSize(14)
-          .backgroundColor(this.mode === TransportMode.AUTO ? '#4A6CF7' : '#333333')
-          .onClick(() => {
-            this.selectMode(TransportMode.AUTO);
-          })
-        Button('Wi-Fi')
-          .fontSize(14)
-          .backgroundColor(this.mode === TransportMode.WIFI ? '#4A6CF7' : '#333333')
-          .onClick(() => {
-            this.selectMode(TransportMode.WIFI);
-          })
-        Button('TCP')
-          .fontSize(14)
-          .backgroundColor(this.mode === TransportMode.TCP ? '#4A6CF7' : '#333333')
-          .onClick(() => {
-            this.selectMode(TransportMode.TCP);
-          })
-        Button('USB')
-          .fontSize(14)
-          .backgroundColor(this.mode === TransportMode.USB ? '#4A6CF7' : '#333333')
-          .onClick(() => {
-            this.selectMode(TransportMode.USB);
-          })
-        Button('发现 Mac')
-          .fontSize(14)
-          .onClick(() => {
-            this.discover();
-          })
-        Button('扫码')
-          .fontSize(14)
-          .enabled(!this.busy)
-          .onClick(() => {
-            this.scanPairing();
-          })
+        Image(icon).width(20).height(20)
+        Text(label).fontSize(13).lineHeight(20).fontWeight(FontWeight.Medium).fontColor(MirageTheme.ink)
+        if (!this.compact) {
+          Blank()
+          Image($r('app.media.ic_chevron')).width(18).height(18)
+        }
       }
-
-      Row({ space: 12 }) {
-        Button('连接')
-          .width(120)
-          .enabled(!this.busy)
-          .onClick(() => {
-            this.connect();
-          })
-        Button('断开')
-          .width(120)
-          .backgroundColor('#444444')
-          .onClick(() => {
-            this.disconnect();
-          })
+      .width('100%')
+      .padding({ left: this.compact ? 8 : 16, right: this.compact ? 8 : 16 })
+    }
+    .width('100%')
+    .height(this.compact ? 48 : 52)
+    .backgroundColor(Color.White)
+    .borderRadius(this.compact ? 10 : 0)
+    .enabled(!this.busy)
+    .onClick(() => {
+      if (scan) {
+        this.scanPairing();
+      } else {
+        this.openManual();
       }
+    })
+  }
 
-      Text(this.footerLabel()).fontSize(12).fontColor('#777777')
+  @Builder
+  private connectionOptions() {
+    Column({ space: 0 }) {
+      Text('连接方式')
+        .fontSize(12)
+        .lineHeight(17)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(MirageTheme.muted)
+        .margin({ bottom: this.compact ? 6 : 9 })
+      Row({ space: 2 }) {
+        this.modeTab('AUTO', TransportMode.AUTO)
+        this.modeTab('Wi-Fi', TransportMode.WIFI)
+        this.modeTab('TCP', TransportMode.TCP)
+        this.modeTab('USB', TransportMode.USB)
+      }
+      .width('100%')
+      .backgroundColor(MirageTheme.mutedFill)
+      .borderRadius(16)
+      if (this.compact) {
+        Row({ space: 8 }) {
+          Column() {
+            this.connectionAction('扫码配对', $r('app.media.ic_scan_pair'), true)
+          }.layoutWeight(1)
+          Column() {
+            this.connectionAction('手动输入地址', $r('app.media.ic_mac_display'), false)
+          }.layoutWeight(1)
+        }
+        .width('100%')
+        .margin({ top: 8 })
+      } else {
+        Text(this.modeHint())
+          .fontSize(12)
+          .fontColor(MirageTheme.muted)
+          .lineHeight(19)
+          .margin({ top: 9, bottom: 22 })
+        Column() {
+          this.connectionAction('扫码配对', $r('app.media.ic_scan_pair'), true)
+          Divider().color(MirageTheme.line).margin({ left: 16, right: 16 })
+          this.connectionAction('手动输入地址', $r('app.media.ic_mac_display'), false)
+        }
+        .width('100%')
+        .backgroundColor(Color.White)
+        .border({ width: 1, color: MirageTheme.edge })
+        .borderRadius(10)
+        .clip(true)
+        .shadow({ radius: 3, color: '#09000000', offsetY: 2 })
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private connectButton() {
+    Column() {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 8 }) {
+          Text(this.busy || this.usbWaitTimer !== -1 ? '取消连接' : '连接')
+            .fontSize(16).fontWeight(FontWeight.Medium).fontColor(Color.White)
+          Text('→').fontSize(20).fontColor(Color.White)
+        }
+      }
+      .width('100%')
+      .height(52)
+      .backgroundColor(MirageTheme.primaryBottom)
+      .linearGradient({ angle: 180, colors: [[MirageTheme.primaryTop, 0], [MirageTheme.primaryBottom, 1]] })
+      .border({ width: 1, color: '#66FFFFFF' })
+      .borderRadius(16)
+      .shadow({ radius: 3, color: '#22000000', offsetY: 2 })
+      .onClick(() => {
+        if (this.busy || this.usbWaitTimer !== -1) {
+          this.disconnect();
+        } else {
+          this.connect();
+        }
+      })
+    }
+    .width('100%')
+    .constraintSize({ maxWidth: 1040 })
+    .padding({ top: 20, bottom: 12 })
+    .flexShrink(0)
+  }
+
+  build() {
+    Column() {
+      this.header()
+      if (this.landscape) {
+        Row({ space: 32 }) {
+          Scroll() {
+            Column() {
+              this.macCard()
+            }
+            .width('100%')
+            .padding({ bottom: 12 })
+          }
+          .height('100%')
+          .layoutWeight(1)
+          .align(Alignment.Top)
+          .scrollBar(BarState.Auto)
+          Column() {
+            Scroll() {
+              this.connectionOptions()
+            }
+            .width('100%')
+            .layoutWeight(1)
+            .align(Alignment.Top)
+            .scrollBar(BarState.Auto)
+            this.connectButton()
+          }
+          .height('100%')
+          .layoutWeight(1)
+        }
+        .width('100%')
+        .constraintSize({ maxWidth: 1040 })
+        .layoutWeight(1)
+        .alignItems(VerticalAlign.Top)
+      } else {
+        Scroll() {
+          Column() {
+            this.macCard()
+            this.connectionOptions()
+          }
+          .width('100%')
+          .padding({ top: 4, bottom: 12 })
+        }
+        .width('100%')
+        .constraintSize({ maxWidth: 1040 })
+        .layoutWeight(1)
+        .align(Alignment.Top)
+        .scrollBar(BarState.Auto)
+        this.connectButton()
+      }
     }
     .width('100%')
     .height('100%')
-    .padding(24)
-    .justifyContent(FlexAlign.Center)
+    .padding({
+      left: 20 + this.cutoutLeft,
+      right: 20 + this.cutoutRight,
+      top: this.compact ? 4 : 12,
+      bottom: this.compact ? 0 : 20
+    })
+    .backgroundColor(MirageTheme.background)
+    .onAreaChange((oldArea: Area, newArea: Area) => {
+      const width = Number(newArea.width);
+      const height = Number(newArea.height);
+      this.landscape = width > height && width >= 600;
+      this.compact = height < 560;
+    })
   }
 }

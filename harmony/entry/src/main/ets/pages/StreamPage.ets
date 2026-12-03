@@ -13,6 +13,8 @@ import { InputOverlay } from '../ui/InputOverlay';
 import { KeyboardDock } from '../ui/KeyboardDock';
 import { VideoSurface } from '../ui/VideoSurface';
 import { StatsOverlay } from '../ui/StatsOverlay';
+import { MirageTheme } from '../ui/Theme';
+import { GlassToolButton } from '../ui/GlassToolButton';
 
 const DOMAIN = 0x0100;
 const TAG = 'MirageStream';
@@ -27,9 +29,15 @@ struct StreamPage {
   @State private statusText: string = Runtime.hasConfig ? '' : '等待视频配置';
   @State private contentW: number = 0;
   @State private contentH: number = 0;
+  @State private safeTop: number = 0;
+  @State private safeBottom: number = 0;
+  @State private safeLeft: number = 0;
+  @State private safeRight: number = 0;
   @State private keyboardOn: boolean = false;
   @State private confirmDisconnect: boolean = false;
   @State private toolbarOpen: boolean = false;
+  @State private gearQuiet: boolean = false;
+  private gearTimer: number = -1;
   @State private debugOn: boolean = Runtime.debugOn;
   @State private inputOn: boolean = Runtime.inputOn;
   @State private capsOk: boolean = true;
@@ -49,16 +57,22 @@ struct StreamPage {
   // 降级重连可能在本页退栈前再次失败，防止连续 router.back() 多弹一层
   private closing: boolean = false;
   @State private waiting: boolean = false;
+  @State private retryAvailable: boolean = Runtime.retryAvailable;
   @State private waitingText: string = '';
   @State private remainSec: number = 0;
   private waitDeadlineMs: number = 0;
   private waitTimer: number = -1;
   private confirmTimer: number = -1;
   private sizeListener: ((size: window.Size) => void) | null = null;
+  private avoidListener: ((options: window.AvoidAreaOptions) => void) | null = null;
   private streamWindow: window.Window | null = null;
 
   aboutToAppear(): void {
     this.ownedSession = Runtime.session;
+    this.retryAvailable = Runtime.retryAvailable;
+    Runtime.onRetryAvailability = (available: boolean) => {
+      this.retryAvailable = available;
+    };
     this.applyWindow(true);
     // 旋转检测：display.on('change') 在真机上不回调，用窗口尺寸变化
     this.sizeListener = (size: window.Size): void => {
@@ -75,10 +89,19 @@ struct StreamPage {
         hilog.warn(DOMAIN, TAG, 'display query failed: %{public}s', (err as Error).message);
       }
     };
+    this.avoidListener = (): void => {
+      if (this.streamWindow !== null) {
+        this.refreshSafeArea(this.streamWindow);
+      }
+    };
     const host = this.getUIContext().getHostContext();
     if (host !== null) {
       window.getLastWindow(host).then((win: window.Window) => {
         this.streamWindow = win;
+        this.refreshSafeArea(win);
+        if (this.avoidListener !== null) {
+          win.on('avoidAreaChange', this.avoidListener);
+        }
         if (this.sizeListener !== null) {
           win.on('windowSizeChange', this.sizeListener);
         }
@@ -151,6 +174,7 @@ struct StreamPage {
   }
 
   aboutToDisappear(): void {
+    this.clearGearTimer();
     if (this.streamWindow !== null && this.sizeListener !== null) {
       try {
         this.streamWindow.off('windowSizeChange', this.sizeListener);
@@ -158,6 +182,14 @@ struct StreamPage {
         hilog.warn(DOMAIN, TAG, 'window off failed: %{public}s', (err as Error).message);
       }
     }
+    if (this.streamWindow !== null && this.avoidListener !== null) {
+      try {
+        this.streamWindow.off('avoidAreaChange', this.avoidListener);
+      } catch (err) {
+        hilog.warn(DOMAIN, TAG, 'avoid area off failed: %{public}s', (err as Error).message);
+      }
+    }
+    this.avoidListener = null;
     this.sizeListener = null;
     this.streamWindow = null;
     this.applyWindow(false);
@@ -170,6 +202,8 @@ struct StreamPage {
     Runtime.onClosed = (reason: string) => {
     };
     Runtime.onWaiting = (message: string, deadlineMs: number) => {
+    };
+    Runtime.onRetryAvailability = (available: boolean) => {
     };
     this.clearWait();
     if (this.confirmTimer !== -1) {
@@ -190,7 +224,12 @@ struct StreamPage {
     }
   }
 
+  onPageShow(): void {
+    this.setToolbarOpen(this.toolbarOpen);
+  }
+
   onPageHide(): void {
+    this.clearGearTimer();
     const session = Runtime.session;
     if (session !== null) {
       session.releaseAll();
@@ -198,14 +237,48 @@ struct StreamPage {
     this.tracker.reset();
   }
 
+  private clearGearTimer(): void {
+    if (this.gearTimer !== -1) {
+      clearTimeout(this.gearTimer);
+      this.gearTimer = -1;
+    }
+  }
+
+  private setToolbarOpen(open: boolean): void {
+    this.clearGearTimer();
+    this.toolbarOpen = open;
+    this.gearQuiet = false;
+    if (!open) {
+      this.gearTimer = setTimeout(() => {
+        this.gearTimer = -1;
+        this.gearQuiet = true;
+      }, 3000);
+    }
+  }
+
+  private refreshSafeArea(win: window.Window): void {
+    try {
+      const system = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      const cutout = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
+      this.safeTop = px2vp(Math.max(system.topRect.height, cutout.topRect.height));
+      this.safeBottom = px2vp(Math.max(system.bottomRect.height, cutout.bottomRect.height));
+      this.safeLeft = px2vp(Math.max(system.leftRect.width, cutout.leftRect.width));
+      this.safeRight = px2vp(Math.max(system.rightRect.width, cutout.rightRect.width));
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'avoid area failed: %{public}s', (err as Error).message);
+    }
+  }
+
   private applyWindow(streaming: boolean): void {
     const context = this.getUIContext().getHostContext();
     if (context === null) {
       return;
     }
-    window.getLastWindow(context).then((win: window.Window) => {
-      win.setWindowLayoutFullScreen(streaming);
-      win.setWindowKeepScreenOn(streaming);
+    window.getLastWindow(context).then(async (win: window.Window) => {
+      await win.setWindowSystemBarEnable(streaming ? ['navigation'] : ['status', 'navigation']);
+      await win.setWindowLayoutFullScreen(streaming);
+      await win.setWindowKeepScreenOn(streaming);
+      this.refreshSafeArea(win);
     }).catch((err: Error) => {
       hilog.warn(DOMAIN, TAG, 'window setup failed: %{public}s', err.message);
     });
@@ -351,27 +424,6 @@ struct StreamPage {
     return this.capsOk && this.gateEnabled;
   }
 
-  
-  // 白 = 已开启，灰 = 未开启/不可用；断开用 normal→danger 表示警告
-  private inputGlyph(): Resource {
-    return this.inputOn && this.inputReady() ? $r('app.media.ic_input_active') :
-      $r('app.media.ic_input_disabled');
-  }
-
-  private keyboardGlyph(): Resource {
-    return this.keyboardOn && this.capsOk ? $r('app.media.ic_keyboard_active') :
-      $r('app.media.ic_keyboard_disabled');
-  }
-
-  private debugGlyph(): Resource {
-    return this.debugOn ? $r('app.media.ic_debug_active') : $r('app.media.ic_debug_disabled');
-  }
-
-  private disconnectGlyph(): Resource {
-    return this.confirmDisconnect ? $r('app.media.ic_disconnect_active') :
-      $r('app.media.ic_disconnect_disabled');
-  }
-
   private toast(message: string): void {
     try {
       this.getUIContext().getPromptAction().showToast({ message });
@@ -407,7 +459,7 @@ struct StreamPage {
     this.toast(this.debugOn ? '调试信息已开启' : '调试信息已关闭');
   }
 
-  // 断开是破坏性操作：第一次点变红，3 秒内再点才真正断开
+  // 断开保留二次确认：第一次高亮，3 秒内再点才真正断开
   private requestDisconnect(): void {
     if (!this.confirmDisconnect) {
       this.confirmDisconnect = true;
@@ -590,108 +642,168 @@ struct StreamPage {
       }
 
       if (this.statusText.length > 0) {
-        Text(this.statusText)
-          .fontSize(16)
-          .fontColor('#888888')
-      }
-
-      if (this.debugOn) {
         Column() {
-          StatsOverlay()
+          Text(this.statusText)
+            .fontSize(15)
+            .fontColor(MirageTheme.ink)
+            .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+            .backgroundColor(MirageTheme.glass)
+            .backgroundBlurStyle(BlurStyle.Thin, { colorMode: ThemeColorMode.LIGHT })
+            .border({ width: 1, color: MirageTheme.edge })
+            .borderRadius(12)
         }
         .width('100%')
         .height('100%')
-        .alignItems(HorizontalAlign.Start)
-        .padding(12)
+        .padding(24)
+        .justifyContent(FlexAlign.Center)
         .hitTestBehavior(HitTestMode.None)
       }
 
-      // 右上角抽屉：收起时只剩齿轮，展开为 调试/输入/键盘/断开 + 关闭
-      Column({ space: 6 }) {
-        if (this.toolbarOpen) {
-          Stack() {
-            Image(this.debugGlyph()).width(20).height(20)
-          }
-          .width(32)
-          .height(32)
-          .backgroundColor('#99141A24')
-          .borderRadius(8)
-          .border({ width: 1, color: '#33FFFFFF' })
-          .onClick(() => {
-            this.toggleDebug();
-          })
-          Stack() {
-            Image(this.inputGlyph()).width(20).height(20)
-          }
-          .width(32)
-          .height(32)
-          .backgroundColor('#99141A24')
-          .borderRadius(8)
-          .border({ width: 1, color: '#33FFFFFF' })
-          .onClick(() => {
-            this.toggleInput();
-          })
-          Stack() {
-            Image(this.keyboardGlyph()).width(20).height(20)
-          }
-          .width(32)
-          .height(32)
-          .backgroundColor('#99141A24')
-          .borderRadius(8)
-          .border({ width: 1, color: '#33FFFFFF' })
-          .onClick(() => {
-            this.toggleKeyboard();
-          })
-          Stack() {
-            Image(this.disconnectGlyph()).width(20).height(20)
-          }
-          .width(32)
-          .height(32)
-          .backgroundColor('#99141A24')
-          .borderRadius(8)
-          .border({ width: 1, color: '#33FFFFFF' })
-          .onClick(() => {
-            this.requestDisconnect();
-          })
+      if (this.debugOn && !this.waiting) {
+        Column() {
+          StatsOverlay()
         }
+        .width(264)
+        .constraintSize({ maxWidth: `calc(100% - ${24 + this.safeLeft + this.safeRight}vp)` })
+        .alignItems(HorizontalAlign.Start)
+        .position({ x: 12 + this.safeLeft, y: 12 + this.safeTop })
+      }
+
+      // 独立玻璃底板；横向工具条不遮住更多画面。
+      Row({ space: 2 }) {
         if (this.toolbarOpen) {
-          Stack() {
-            Image($r('app.media.ic_close_normal')).width(20).height(20)
-          }
-          .width(32)
-          .height(32)
-          .backgroundColor('#99141A24')
-          .borderRadius(8)
-          .border({ width: 1, color: '#33FFFFFF' })
-          .onClick(() => {
-            this.toolbarOpen = false;
+          GlassToolButton({
+            icon: $r('app.media.ic_input_normal'),
+            activeIcon: $r('app.media.ic_input_active'),
+            active: this.inputOn && this.inputReady(),
+            label: this.inputOn ? '关闭触控输入' : '打开触控输入',
+            onPress: () => {
+              this.toggleInput();
+            }
+          })
+          GlassToolButton({
+            icon: $r('app.media.ic_keyboard_normal'),
+            activeIcon: $r('app.media.ic_keyboard_active'),
+            active: this.keyboardOn && this.keyboardReady(),
+            label: this.keyboardOn ? '收起键盘' : '打开键盘',
+            onPress: () => {
+              this.toggleKeyboard();
+            }
+          })
+          GlassToolButton({
+            icon: $r('app.media.ic_debug_normal'),
+            activeIcon: $r('app.media.ic_debug_active'),
+            active: this.debugOn,
+            label: this.debugOn ? '关闭调试信息' : '打开调试信息',
+            onPress: () => {
+              this.toggleDebug();
+            }
+          })
+          GlassToolButton({
+            icon: $r('app.media.ic_disconnect_normal'),
+            activeIcon: $r('app.media.ic_disconnect_active'),
+            active: this.confirmDisconnect,
+            label: this.confirmDisconnect ? '再次点击断开连接' : '断开连接',
+            onPress: () => {
+              this.requestDisconnect();
+            }
+          })
+          GlassToolButton({
+            icon: $r('app.media.ic_close_normal'),
+            activeIcon: $r('app.media.ic_close_active'),
+            active: this.toolbarOpen,
+            label: '收起投屏工具',
+            onPress: () => {
+              this.setToolbarOpen(false);
+            }
           })
         } else {
-          Stack() {
-            Image($r('app.media.ic_settings_normal')).width(20).height(20)
-          }
-          .width(32)
-          .height(32)
-          .backgroundColor('#99141A24')
-          .borderRadius(8)
-          .border({ width: 1, color: '#33FFFFFF' })
-          .onClick(() => {
-            this.toolbarOpen = true;
+          GlassToolButton({
+            icon: $r('app.media.ic_settings_normal'),
+            activeIcon: $r('app.media.ic_settings_active'),
+            active: false,
+            quiet: this.gearQuiet,
+            label: '展开投屏工具',
+            onPress: () => {
+              this.setToolbarOpen(true);
+            }
           })
         }
       }
-      .margin({ bottom: 10, right: 6 })
-    if (this.waiting) {
-        Column({ space: 14 }) {
-          LoadingProgress().width(56).height(56).color(Color.White)
-          Text(this.waitingText).fontSize(16).fontColor(Color.White)
-          Text(`等待重连 ${this.remainSec}s`).fontSize(14).fontColor('#AAAAAA')
+      .margin({ bottom: 12 + this.safeBottom, right: 12 + this.safeRight })
+      if (this.waiting) {
+        Column() {
+          Scroll() {
+            Column() {
+              Image($r('app.media.ic_retry'))
+                .width(28)
+                .height(28)
+                .margin({ bottom: 18 })
+              Text('连接已中断')
+                .fontSize(22)
+                .lineHeight(28)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(MirageTheme.ink)
+                .margin({ bottom: 8 })
+              Text(this.waitingText)
+                .fontSize(13)
+                .lineHeight(20)
+                .fontColor(MirageTheme.muted)
+                .textAlign(TextAlign.Center)
+                .margin({ bottom: 6 })
+              Text(`等待重连 ${this.remainSec}s`)
+                .fontSize(11)
+                .lineHeight(16)
+                .fontColor(MirageTheme.muted)
+                .margin({ bottom: 24 })
+              Button(this.retryAvailable ? '立即重连' : '重连中…', { type: ButtonType.Normal })
+                .width(120)
+                .height(48)
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(MirageTheme.ink)
+                .backgroundColor('#CCFFFFFF')
+                .border({ width: 1, color: '#33000000' })
+                .borderRadius(10)
+                .enabled(this.retryAvailable)
+                .onClick(() => {
+                  Runtime.retryNow();
+                })
+              Button('结束投屏', { type: ButtonType.Normal })
+                .width(120)
+                .height(48)
+                .fontSize(14)
+                .fontColor(MirageTheme.ink)
+                .backgroundColor(Color.Transparent)
+                .borderRadius(12)
+                .margin({ top: 8 })
+                .onClick(() => {
+                  this.disconnect();
+                })
+            }
+            .width('100%')
+            .constraintSize({ maxWidth: 320 })
+            .padding({ top: 24, bottom: 24 })
+          }
+          .width('100%')
+          .height('100%')
+          .align(Alignment.Center)
+          .scrollBar(BarState.Auto)
         }
         .width('100%')
         .height('100%')
-        .justifyContent(FlexAlign.Center)
-        .backgroundColor('#99000000')
-        .hitTestBehavior(HitTestMode.Block)
+        .padding({
+          left: 24 + this.safeLeft,
+          right: 24 + this.safeRight,
+          top: this.safeTop,
+          bottom: this.safeBottom
+        })
+        .backgroundColor('#C9F1F1F1')
+        .backgroundBlurStyle(BlurStyle.Thick, { colorMode: ThemeColorMode.LIGHT })
+        .hitTestBehavior(HitTestMode.Default)
+        .onTouch((event: TouchEvent) => {
+          event.stopPropagation();
+        })
       }
     }
     .width('100%')
